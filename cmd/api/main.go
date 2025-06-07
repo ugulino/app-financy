@@ -2,10 +2,9 @@ package main
 
 import (
 	"context" // Added context
-	"financial-control/internal/adapters/http"
+	apphttp "financial-control/internal/adapters/http" // Alias the adapter's http package
 	"financial-control/internal/adapters/metrics"
 	"financial-control/internal/adapters/persistence"
-	"financial-control/internal/core/ports" // Corrected import
 	"financial-control/internal/core/services"
 	"log"
 	"net/http" // Standard net/http for server
@@ -20,19 +19,14 @@ func main() {
 	metrics.InitMetrics()
 
 	// Setup persistence
-	inMemoryRepo := persistence.NewInMemoryRepository()
+	accountRepo := persistence.NewInMemoryAccountRepository()
+	transactionRepo := persistence.NewInMemoryTransactionRepository(accountRepo)
 
 	// Setup core services
-	var accountRepo ports.AccountRepository = inMemoryRepo
-	var transactionRepo ports.TransactionRepository = inMemoryRepo
-	accountService := services.NewAccountServiceImpl(accountRepo, transactionRepo)
+	accountService := services.NewAccountService(accountRepo, transactionRepo)
 
 	// Setup HTTP router and handlers from our http adapter package
-	// The variable 'router' will shadow the 'http' package name if we call our package 'http'.
-	// To avoid confusion, let's call our adapter's router 'appRouter'.
-	// And the package alias for "financial-control/internal/adapters/http" could be "apphttp"
-	// For now, the existing http.NewRouter call refers to the function in our adapter.
-	appRouter := http.NewRouter(accountService) // http here is our adapter's package
+	appRouter := apphttp.NewRouter(accountService) // Use the aliased package
 
 	// Server configuration
 	serverAddr := ":8080"

@@ -11,36 +11,31 @@ var ErrAccountNotFound = errors.New("account not found")
 var ErrAccountAlreadyExists = errors.New("account already exists")
 var ErrTransactionNotFound = errors.New("transaction not found") // Though not explicitly used by current methods, good for completeness
 
-type InMemoryRepository struct {
-	accounts        map[string]domain.Account
-	transactions    map[string][]domain.Transaction // Keyed by AccountID
-	allTransactions []domain.Transaction          // For GetConsolidatedStatement
-	mu              sync.RWMutex
+// InMemoryAccountRepository implements ports.AccountRepository
+type InMemoryAccountRepository struct {
+	accounts map[string]domain.Account
+	mu       sync.RWMutex
 }
 
-// NewInMemoryRepository creates a new in-memory repository
-func NewInMemoryRepository() *InMemoryRepository {
-	return &InMemoryRepository{
-		accounts:        make(map[string]domain.Account),
-		transactions:    make(map[string][]domain.Transaction),
-		allTransactions: make([]domain.Transaction, 0),
+// NewInMemoryAccountRepository creates a new in-memory account repository
+func NewInMemoryAccountRepository() *InMemoryAccountRepository {
+	return &InMemoryAccountRepository{
+		accounts: make(map[string]domain.Account),
 	}
 }
 
-// --- AccountRepository Implementation ---
-
-func (r *InMemoryRepository) Save(account domain.Account) error {
+func (r *InMemoryAccountRepository) Save(account domain.Account) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if _, exists := r.accounts[account.ID]; exists {
-		return ErrAccountAlreadyExists // Or handle as an update, but API implies Save is for new
+		return ErrAccountAlreadyExists
 	}
 	r.accounts[account.ID] = account
 	return nil
 }
 
-func (r *InMemoryRepository) FindByID(id string) (domain.Account, error) {
+func (r *InMemoryAccountRepository) FindByID(id string) (domain.Account, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -51,7 +46,7 @@ func (r *InMemoryRepository) FindByID(id string) (domain.Account, error) {
 	return account, nil
 }
 
-func (r *InMemoryRepository) Update(account domain.Account) error {
+func (r *InMemoryAccountRepository) Update(account domain.Account) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -62,7 +57,7 @@ func (r *InMemoryRepository) Update(account domain.Account) error {
 	return nil
 }
 
-func (r *InMemoryRepository) FindAll() ([]domain.Account, error) {
+func (r *InMemoryAccountRepository) FindAll() ([]domain.Account, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -73,16 +68,35 @@ func (r *InMemoryRepository) FindAll() ([]domain.Account, error) {
 	return accountsList, nil
 }
 
-// --- TransactionRepository Implementation ---
+// InMemoryTransactionRepository implements ports.TransactionRepository
+type InMemoryTransactionRepository struct {
+	transactions    map[string][]domain.Transaction // Keyed by AccountID
+	allTransactions []domain.Transaction          // For GetConsolidatedStatement
+	mu              sync.RWMutex
+	// Reference to account repository for integrity checks, or pass through methods
+	accountRepo *InMemoryAccountRepository // Needed to check if account exists
+}
 
-func (r *InMemoryRepository) Save(transaction domain.Transaction) error {
+// NewInMemoryTransactionRepository creates a new in-memory transaction repository
+func NewInMemoryTransactionRepository(accountRepo *InMemoryAccountRepository) *InMemoryTransactionRepository {
+	return &InMemoryTransactionRepository{
+		transactions:    make(map[string][]domain.Transaction),
+		allTransactions: make([]domain.Transaction, 0),
+		accountRepo:     accountRepo,
+	}
+}
+
+func (r *InMemoryTransactionRepository) Save(transaction domain.Transaction) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	// Ensure the account exists before saving a transaction for it
 	// This is a data integrity check, though the service layer should ideally prevent this.
-	if _, accExists := r.accounts[transaction.AccountID]; !accExists {
-		return ErrAccountNotFound // Cannot save transaction for non-existent account
+	if _, err := r.accountRepo.FindByID(transaction.AccountID); err != nil {
+		if err == ErrAccountNotFound {
+			return ErrAccountNotFound
+		}
+		return err // Propagate other errors
 	}
 
 	r.transactions[transaction.AccountID] = append(r.transactions[transaction.AccountID], transaction)
@@ -90,24 +104,21 @@ func (r *InMemoryRepository) Save(transaction domain.Transaction) error {
 	return nil
 }
 
-func (r *InMemoryRepository) FindByAccountID(accountID string) ([]domain.Transaction, error) {
+func (r *InMemoryTransactionRepository) FindByAccountID(accountID string) ([]domain.Transaction, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	// It's important to check if the account itself exists, not just if there are transactions.
-	// The service layer's GetAccountStatement already checks if the account exists,
-	// so this check here is more for the integrity of the TransactionRepository itself.
-	if _, accExists := r.accounts[accountID]; !accExists {
-		// Depending on desired behavior, could return ErrAccountNotFound or just an empty slice.
-		// Returning empty slice if account exists but has no transactions is fine.
-		// If account *doesn't* exist, an error might be more appropriate or let service handle.
-		// For now, align with service expectation: if account exists, return its transactions (even if empty).
-		// If GetAccountStatement in service already checks account, this specific check here might be redundant
-		// for that call path, but good for direct repo users.
-		// However, the current AccountService.GetAccountStatement checks account existence first.
-		// So, we can assume accountID is valid if called from there.
+	if _, err := r.accountRepo.FindByID(accountID); err != nil {
+		if err == ErrAccountNotFound {
+			// If the account doesn't exist, we should probably return an error,
+			// or at least be consistent with the service layer's expectations.
+			// Given that AccountService.GetAccountStatement checks for account existence,
+			// if this is called directly, it should probably return ErrAccountNotFound.
+			return nil, ErrAccountNotFound
+		}
+		return nil, err
 	}
-
 
 	txs, exists := r.transactions[accountID]
 	if !exists {
@@ -120,7 +131,7 @@ func (r *InMemoryRepository) FindByAccountID(accountID string) ([]domain.Transac
 	return txsCopy, nil
 }
 
-func (r *InMemoryRepository) FindAll() ([]domain.Transaction, error) {
+func (r *InMemoryTransactionRepository) FindAll() ([]domain.Transaction, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
