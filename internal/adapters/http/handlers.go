@@ -14,21 +14,24 @@ import (
 
 // --- Request/Response Structs ---
 
+// CreateAccountRequest represents the request body for creating a new account
 type CreateAccountRequest struct {
-	Name string `json:"name"`
+	Name string `json:"name" example:"My Bank Account"`
 }
 
+// PostTransactionRequest represents the request body for posting a transaction
 type PostTransactionRequest struct {
-	Type        string  `json:"type"` // "debit" or "credit"
-	Amount      float64 `json:"amount"`
-	Description string  `json:"description"`
+	Type        string  `json:"type" example:"credit"` // "debit" or "credit"
+	Amount      float64 `json:"amount" example:"100.50"`
+	Description string  `json:"description" example:"Salary deposit"`
 }
 
+// TransferFundsRequest represents the request body for transferring funds between accounts
 type TransferFundsRequest struct {
-	FromAccountID string  `json:"from_account_id"`
-	ToAccountID   string  `json:"to_account_id"`
-	Amount        float64 `json:"amount"`
-	Description   string  `json:"description"`
+	FromAccountID string  `json:"from_account_id" example:"uuid1"`
+	ToAccountID   string  `json:"to_account_id" example:"uuid2"`
+	Amount        float64 `json:"amount" example:"50.00"`
+	Description   string  `json:"description" example:"Payment for services"`
 }
 
 // --- AccountHandler ---
@@ -60,6 +63,16 @@ func respondWithJSON(w http.ResponseWriter, code int, payload interface{}) {
 
 // --- Handler Methods ---
 
+// @Summary Create a new bank account
+// @Description Create a new bank account with the specified name
+// @Tags accounts
+// @Accept json
+// @Produce json
+// @Param request body CreateAccountRequest true "Account creation request"
+// @Success 201 {object} domain.Account
+// @Failure 400 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /accounts [post]
 func (h *AccountHandler) CreateAccountHandler(w http.ResponseWriter, r *http.Request) {
 	var req CreateAccountRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -82,6 +95,19 @@ func (h *AccountHandler) CreateAccountHandler(w http.ResponseWriter, r *http.Req
 	respondWithJSON(w, http.StatusCreated, account)
 }
 
+// @Summary Post a transaction to an account
+// @Description Post a debit or credit transaction to the specified account
+// @Tags accounts
+// @Accept json
+// @Produce json
+// @Param id path string true "Account ID"
+// @Param request body PostTransactionRequest true "Transaction request"
+// @Success 201 {object} domain.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /accounts/{id}/transactions [post]
 func (h *AccountHandler) PostTransactionHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	accountID, ok := vars["id"]
@@ -127,6 +153,17 @@ func (h *AccountHandler) PostTransactionHandler(w http.ResponseWriter, r *http.R
 	respondWithJSON(w, http.StatusCreated, transaction)
 }
 
+// @Summary Transfer funds between accounts
+// @Description Transfer funds from one account to another
+// @Tags transfers
+// @Accept json
+// @Produce json
+// @Param request body TransferFundsRequest true "Transfer request"
+// @Success 204 "No Content"
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transfers [post]
 func (h *AccountHandler) TransferFundsHandler(w http.ResponseWriter, r *http.Request) {
 	var req TransferFundsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -148,6 +185,16 @@ func (h *AccountHandler) TransferFundsHandler(w http.ResponseWriter, r *http.Req
 	respondWithJSON(w, http.StatusNoContent, nil) // Or http.StatusOK with a success message
 }
 
+// @Summary Get account statement
+// @Description Get the statement for a specific account in JSON format
+// @Tags accounts
+// @Produce json
+// @Param id path string true "Account ID"
+// @Success 200 {array} domain.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /accounts/{id}/statement [get]
 func (h *AccountHandler) GetAccountStatementHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	accountID, ok := vars["id"]
@@ -168,6 +215,16 @@ func (h *AccountHandler) GetAccountStatementHandler(w http.ResponseWriter, r *ht
 	respondWithJSON(w, http.StatusOK, transactions)
 }
 
+// @Summary Get account statement in CSV format
+// @Description Get the statement for a specific account in CSV format
+// @Tags accounts
+// @Produce text/csv
+// @Param id path string true "Account ID"
+// @Success 200 {file} binary
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /accounts/{id}/statement/csv [get]
 func (h *AccountHandler) GetAccountStatementCSVHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	accountID, ok := vars["id"]
@@ -218,6 +275,13 @@ func (h *AccountHandler) GetAccountStatementCSVHandler(w http.ResponseWriter, r 
 	}
 }
 
+// @Summary Get consolidated statement
+// @Description Get the consolidated statement for all accounts in JSON format
+// @Tags statements
+// @Produce json
+// @Success 200 {array} domain.Transaction
+// @Failure 500 {object} map[string]string
+// @Router /statements/consolidated [get]
 func (h *AccountHandler) GetConsolidatedStatementHandler(w http.ResponseWriter, r *http.Request) {
 	transactions, err := h.service.GetConsolidatedStatement()
 	if err != nil {
@@ -227,6 +291,13 @@ func (h *AccountHandler) GetConsolidatedStatementHandler(w http.ResponseWriter, 
 	respondWithJSON(w, http.StatusOK, transactions)
 }
 
+// @Summary Get consolidated statement in CSV format
+// @Description Get the consolidated statement for all accounts in CSV format
+// @Tags statements
+// @Produce text/csv
+// @Success 200 {file} binary
+// @Failure 500 {object} map[string]string
+// @Router /statements/consolidated/csv [get]
 func (h *AccountHandler) GetConsolidatedStatementCSVHandler(w http.ResponseWriter, r *http.Request) {
 	transactions, err := h.service.GetConsolidatedStatement()
 	if err != nil {
