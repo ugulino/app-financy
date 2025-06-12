@@ -4,6 +4,7 @@ import (
 	"errors"
 	"financial-control/internal/core/domain"
 	"financial-control/internal/core/ports"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +24,7 @@ func NewAccountService(accountRepo ports.AccountRepository, transactionRepo port
 
 func (s *AccountServiceImpl) CreateAccount(name string) (domain.Account, error) {
 	if name == "" {
-		return domain.Account{}, errors.New("account name cannot be empty")
+		return domain.Account{}, domain.ErrInvalidInputParameter
 	}
 
 	account := domain.Account{
@@ -41,24 +42,32 @@ func (s *AccountServiceImpl) CreateAccount(name string) (domain.Account, error) 
 
 func (s *AccountServiceImpl) PostTransaction(accountID string, transactionType domain.TransactionType, amount float64, description string) (domain.Transaction, error) {
 	if amount <= 0 {
-		return domain.Transaction{}, errors.New("transaction amount must be positive")
+		return domain.Transaction{}, domain.ErrAmountMustBePositive
 	}
 
 	account, err := s.accountRepo.FindByID(accountID)
 	if err != nil {
-		return domain.Transaction{}, errors.New("account not found")
+		// Assuming FindByID returns an error that can be checked with errors.Is(err, domain.ErrAccountNotFound)
+		// or it directly returns domain.ErrAccountNotFound from the repo port adaptation layer.
+		// For now, we'll check if the error is specifically domain.ErrAccountNotFound.
+		// If the repository returns its own error type, the handler or a middleware should translate it.
+		if errors.Is(err, domain.ErrAccountNotFound) {
+			return domain.Transaction{}, domain.ErrAccountNotFound
+		}
+		// For other unexpected errors from FindByID
+		return domain.Transaction{}, fmt.Errorf("failed to find account: %w", err)
 	}
 
 	switch transactionType {
 	case domain.Debit:
 		if account.Balance < amount {
-			return domain.Transaction{}, errors.New("insufficient funds")
+			return domain.Transaction{}, domain.ErrInsufficientFunds
 		}
 		account.Balance -= amount
 	case domain.Credit:
 		account.Balance += amount
 	default:
-		return domain.Transaction{}, errors.New("invalid transaction type")
+		return domain.Transaction{}, domain.ErrInvalidInputParameter // Or a new domain.ErrInvalidTransactionType
 	}
 
 	transaction := domain.Transaction{
@@ -72,7 +81,7 @@ func (s *AccountServiceImpl) PostTransaction(accountID string, transactionType d
 
 	err = s.transactionRepo.Save(transaction)
 	if err != nil {
-		return domain.Transaction{}, err
+		return domain.Transaction{}, fmt.Errorf("%w: %v", domain.ErrTransactionSaveFailed, err)
 	}
 
 	err = s.accountRepo.Update(account)
@@ -81,7 +90,8 @@ func (s *AccountServiceImpl) PostTransaction(accountID string, transactionType d
 		// In a real system, this would be part of a larger transaction management strategy
 		// For example, by deleting the saved transaction.
 		// For now, we'll just return the error.
-		return domain.Transaction{}, errors.New("failed to update account after posting transaction: " + err.Error())
+		// Consider a more specific error or UoW for rollback.
+		return domain.Transaction{}, fmt.Errorf("%w: %v", domain.ErrAccountUpdateFailed, err)
 	}
 
 	return transaction, nil
@@ -89,24 +99,30 @@ func (s *AccountServiceImpl) PostTransaction(accountID string, transactionType d
 
 func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID string, amount float64, description string) error {
 	if amount <= 0 {
-		return errors.New("transfer amount must be positive")
+		return domain.ErrAmountMustBePositive
 	}
 	if fromAccountID == toAccountID {
-		return errors.New("source and destination accounts cannot be the same")
+		return domain.ErrSameAccountTransfer
 	}
 
 	fromAccount, err := s.accountRepo.FindByID(fromAccountID)
 	if err != nil {
-		return errors.New("source account not found")
+		if errors.Is(err, domain.ErrAccountNotFound) {
+			return fmt.Errorf("%w: source account %s not found", domain.ErrAccountNotFound, fromAccountID)
+		}
+		return fmt.Errorf("%w: failed to find source account: %v", domain.ErrTransferFailed, err)
 	}
 
 	toAccount, err := s.accountRepo.FindByID(toAccountID)
 	if err != nil {
-		return errors.New("destination account not found")
+		if errors.Is(err, domain.ErrAccountNotFound) {
+			return fmt.Errorf("%w: destination account %s not found", domain.ErrAccountNotFound, toAccountID)
+		}
+		return fmt.Errorf("%w: failed to find destination account: %v", domain.ErrTransferFailed, err)
 	}
 
 	if fromAccount.Balance < amount {
-		return errors.New("insufficient funds in source account")
+		return domain.ErrInsufficientFunds
 	}
 
 	// Store original balances for potential rollback
@@ -136,7 +152,7 @@ func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID str
 	err = s.accountRepo.Update(fromAccount)
 	if err != nil {
 		// Failure here means no changes were persisted yet.
-		return errors.New("failed to update source account: " + err.Error())
+		return fmt.Errorf("%w: failed to update source account: %v", domain.ErrTransferFailed, err)
 	}
 
 	// 3. Update ToAccount
@@ -151,8 +167,10 @@ func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID str
 		if revertErr != nil {
 			// log.Printf("CRITICAL: FAILED TO REVERT source account %s after failed destination update. Inconsistent state. Error: %v", fromAccountID, revertErr)
 			// At this point, fromAccount is debited, but toAccount is not credited. This is bad.
+			// The original error (err) is more important to return, but we are in a bad state.
+			return fmt.Errorf("%w: failed to update destination account (%v) and failed to revert source account (%v)", domain.ErrTransferFailed, err, revertErr)
 		}
-		return errors.New("failed to update destination account: " + err.Error() + " (source account revert attempt made)")
+		return fmt.Errorf("%w: failed to update destination account: %v (source account revert attempt made)", domain.ErrTransferFailed, err)
 	}
 
 	// 4. Save Debit Transaction
@@ -165,7 +183,8 @@ func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID str
 		if revertFromErr != nil || revertToErr != nil {
 			// log.Printf("CRITICAL: FAILED TO REVERT accounts after failed debit transaction save. Inconsistent state. FromErr: %v, ToErr: %v", revertFromErr, revertToErr)
 		}
-		return errors.New("failed to save debit transaction: " + err.Error() + " (account revert attempt made)")
+		// The original error (err) is more important to return.
+		return fmt.Errorf("%w: failed to save debit transaction: %v (account revert attempt made)", domain.ErrTransferFailed, err)
 	}
 
 	// 5. Save Credit Transaction
@@ -182,7 +201,8 @@ func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID str
 		if revertFromErr != nil || revertToErr != nil {
 			// log.Printf("CRITICAL: FAILED TO REVERT accounts after failed credit transaction save. Inconsistent state. FromErr: %v, ToErr: %v", revertFromErr, revertToErr)
 		}
-		return errors.New("failed to save credit transaction: " + err.Error() + " (account revert attempt made; debit transaction may be orphaned)")
+		// The original error (err) is more important to return.
+		return fmt.Errorf("%w: failed to save credit transaction: %v (account revert attempt made; debit transaction may be orphaned)", domain.ErrTransferFailed, err)
 	}
 
 	return nil
@@ -191,7 +211,10 @@ func (s *AccountServiceImpl) TransferFunds(fromAccountID string, toAccountID str
 func (s *AccountServiceImpl) GetAccountStatement(accountID string) ([]domain.Transaction, error) {
 	_, err := s.accountRepo.FindByID(accountID)
 	if err != nil {
-		return nil, errors.New("account not found")
+		if errors.Is(err, domain.ErrAccountNotFound) {
+			return nil, domain.ErrAccountNotFound
+		}
+		return nil, fmt.Errorf("failed to find account for statement: %w", err)
 	}
 	return s.transactionRepo.FindByAccountID(accountID)
 }

@@ -5,6 +5,8 @@ import (
 	"financial-control/internal/core/domain"
 	"financial-control/internal/core/services"
 	"financial-control/internal/core/services/mocks"
+	"financial-control/internal/core/ports" // May not be needed if all errors are domain errors
+	"fmt"
 	"testing"
 	"time"
 
@@ -38,8 +40,7 @@ func TestCreateAccount_EmptyName(t *testing.T) {
 	accountService := services.NewAccountService(mockAccountRepo, nil)
 
 	_, err := accountService.CreateAccount("")
-	assert.Error(t, err)
-	assert.Equal(t, "account name cannot be empty", err.Error())
+	assert.ErrorIs(t, err, domain.ErrInvalidInputParameter)
 	mockAccountRepo.AssertNotCalled(t, "Save", mock.Anything)
 }
 
@@ -48,16 +49,43 @@ func TestCreateAccount_RepositoryError(t *testing.T) {
 	accountService := services.NewAccountService(mockAccountRepo, nil)
 
 	accountName := "Test Account Error"
-	expectedError := errors.New("repository save error")
+	expectedRepoError := errors.New("repository save error") // This is a generic repo error
 
 	mockAccountRepo.On("Save", mock.MatchedBy(func(acc domain.Account) bool {
 		return acc.Name == accountName
-	})).Return(expectedError)
+	})).Return(expectedRepoError)
 
 	_, err := accountService.CreateAccount(accountName)
 
-	assert.Error(t, err)
-	assert.Equal(t, expectedError, err)
+	assert.Error(t, err) // Service returns it directly
+	assert.Equal(t, expectedRepoError, err)
+	mockAccountRepo.AssertExpectations(t)
+}
+
+// New test case for PostTransaction with zero amount
+func TestPostTransaction_ZeroAmount(t *testing.T) {
+	accountService := services.NewAccountService(nil, nil) // No repo calls needed
+	_, err := accountService.PostTransaction(uuid.NewString(), domain.Credit, 0, "Test")
+	assert.ErrorIs(t, err, domain.ErrAmountMustBePositive)
+}
+
+// New test case for PostTransaction with negative amount
+func TestPostTransaction_NegativeAmount(t *testing.T) {
+	accountService := services.NewAccountService(nil, nil) // No repo calls needed
+	_, err := accountService.PostTransaction(uuid.NewString(), domain.Credit, -10, "Test")
+	assert.ErrorIs(t, err, domain.ErrAmountMustBePositive)
+}
+
+func TestPostTransaction_InvalidTransactionType(t *testing.T) {
+	mockAccountRepo := new(mocks.AccountRepositoryMock)
+	accountService := services.NewAccountService(mockAccountRepo, nil)
+	accountID := uuid.NewString()
+	account := domain.Account{ID: accountID, Name: "Test Account", Balance: 100.0}
+
+	mockAccountRepo.On("FindByID", accountID).Return(account, nil)
+
+	_, err := accountService.PostTransaction(accountID, "invalid_type", 50.0, "Test")
+	assert.ErrorIs(t, err, domain.ErrInvalidInputParameter) // Assuming this error for now
 	mockAccountRepo.AssertExpectations(t)
 }
 
@@ -128,14 +156,12 @@ func TestPostTransaction_AccountNotFound(t *testing.T) {
 	accountService := services.NewAccountService(mockAccountRepo, mockTransactionRepo)
 
 	accountID := uuid.NewString()
-	expectedError := errors.New("account not found")
-
-	mockAccountRepo.On("FindByID", accountID).Return(domain.Account{}, expectedError)
+	// Simulate repository returning domain.ErrAccountNotFound directly
+	mockAccountRepo.On("FindByID", accountID).Return(domain.Account{}, domain.ErrAccountNotFound)
 
 	_, err := accountService.PostTransaction(accountID, domain.Credit, 50.0, "Test")
 
-	assert.Error(t, err)
-	assert.Equal(t, expectedError, err) // Service prepends "account not found: "
+	assert.ErrorIs(t, err, domain.ErrAccountNotFound)
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything)
 	mockAccountRepo.AssertNotCalled(t, "Update", mock.Anything)
@@ -152,8 +178,7 @@ func TestPostTransaction_InsufficientFunds(t *testing.T) {
 	mockAccountRepo.On("FindByID", accountID).Return(account, nil)
 
 	_, err := accountService.PostTransaction(accountID, domain.Debit, 50.0, "Test Debit")
-	assert.Error(t, err)
-	assert.Equal(t, "insufficient funds", err.Error())
+	assert.ErrorIs(t, err, domain.ErrInsufficientFunds)
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything)
 	mockAccountRepo.AssertNotCalled(t, "Update", mock.Anything)
@@ -176,9 +201,8 @@ func TestPostTransaction_UpdateAccountError(t *testing.T) {
 	_, err := accountService.PostTransaction(accountID, domain.Credit, 50.0, "Test")
 
 	assert.Error(t, err)
-	// The service prepends a message to the original error
-	assert.Contains(t, err.Error(), "failed to update account after posting transaction")
-	assert.Contains(t, err.Error(), updateError.Error())
+	assert.ErrorIs(t, err, domain.ErrAccountUpdateFailed) // Check for the wrapper
+	assert.Contains(t, err.Error(), updateError.Error())   // Check for underlying error message
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertExpectations(t)
 }
@@ -198,12 +222,12 @@ func TestPostTransaction_SaveTransactionError(t *testing.T) {
 	_, err := accountService.PostTransaction(accountID, domain.Credit, 50.0, "Test")
 
 	assert.Error(t, err)
-	assert.Equal(t, saveError, err)
-	mockAccountRepo.AssertExpectations(t) // FindByID called
+	assert.ErrorIs(t, err, domain.ErrTransactionSaveFailed) // Check for the wrapper
+	assert.Contains(t, err.Error(), saveError.Error())      // Check for underlying error message
+	mockAccountRepo.AssertExpectations(t)                   // FindByID called
 	mockAccountRepo.AssertNotCalled(t, "Update", mock.Anything) // Update should not be called if tx save fails
 	mockTransactionRepo.AssertExpectations(t)
 }
-
 
 func TestTransferFunds_Success(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
@@ -250,41 +274,39 @@ func TestTransferFunds_Success(t *testing.T) {
 
 func TestTransferFunds_FromAccountNotFound(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
-	accountService := services.NewAccountService(mockAccountRepo, nil) // Tx repo not needed
+	accountService := services.NewAccountService(mockAccountRepo, nil)
 
 	fromAccountID := uuid.NewString()
 	toAccountID := uuid.NewString()
-	notFoundError := errors.New("source account not found")
 
-	mockAccountRepo.On("FindByID", fromAccountID).Return(domain.Account{}, errors.New("some underlying error")).Once()
-	// No call to FindByID for toAccountID should happen if fromAccount is not found
+	// Simulate repository returning domain.ErrAccountNotFound
+	mockAccountRepo.On("FindByID", fromAccountID).Return(domain.Account{}, domain.ErrAccountNotFound).Once()
 
 	err := accountService.TransferFunds(fromAccountID, toAccountID, 50.0, "Test")
 
-	assert.Error(t, err)
-	assert.Equal(t, notFoundError, err)
+	assert.ErrorIs(t, err, domain.ErrAccountNotFound)
+	assert.Contains(t, err.Error(), fmt.Sprintf("source account %s not found", fromAccountID))
 	mockAccountRepo.AssertExpectations(t)
 }
 
 func TestTransferFunds_ToAccountNotFound(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
-	accountService := services.NewAccountService(mockAccountRepo, nil) // Tx repo not needed
+	accountService := services.NewAccountService(mockAccountRepo, nil)
 
 	fromAccountID := uuid.NewString()
 	toAccountID := uuid.NewString()
 	fromAccount := domain.Account{ID: fromAccountID, Name: "From Account", Balance: 100.0}
-	notFoundError := errors.New("destination account not found")
 
 	mockAccountRepo.On("FindByID", fromAccountID).Return(fromAccount, nil).Once()
-	mockAccountRepo.On("FindByID", toAccountID).Return(domain.Account{}, errors.New("some underlying error")).Once()
+	// Simulate repository returning domain.ErrAccountNotFound for the destination account
+	mockAccountRepo.On("FindByID", toAccountID).Return(domain.Account{}, domain.ErrAccountNotFound).Once()
 
 	err := accountService.TransferFunds(fromAccountID, toAccountID, 50.0, "Test")
 
-	assert.Error(t, err)
-	assert.Equal(t, notFoundError, err)
+	assert.ErrorIs(t, err, domain.ErrAccountNotFound)
+	assert.Contains(t, err.Error(), fmt.Sprintf("destination account %s not found", toAccountID))
 	mockAccountRepo.AssertExpectations(t)
 }
-
 
 func TestTransferFunds_InsufficientFunds(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
@@ -294,16 +316,34 @@ func TestTransferFunds_InsufficientFunds(t *testing.T) {
 	toAccountID := uuid.NewString()
 	fromAccount := domain.Account{ID: fromAccountID, Name: "From Account", Balance: 20.0} // Not enough
 	toAccount := domain.Account{ID: toAccountID, Name: "To Account", Balance: 100.0}
-	expectedError := errors.New("insufficient funds in source account")
 
 	mockAccountRepo.On("FindByID", fromAccountID).Return(fromAccount, nil)
 	mockAccountRepo.On("FindByID", toAccountID).Return(toAccount, nil)
 
 	err := accountService.TransferFunds(fromAccountID, toAccountID, 50.0, "Test")
 
-	assert.Error(t, err)
-	assert.Equal(t, expectedError, err)
+	assert.ErrorIs(t, err, domain.ErrInsufficientFunds)
 	mockAccountRepo.AssertExpectations(t)
+}
+
+// New test cases for TransferFunds
+func TestTransferFunds_ZeroAmount(t *testing.T) {
+	accountService := services.NewAccountService(nil, nil)
+	err := accountService.TransferFunds(uuid.NewString(), uuid.NewString(), 0, "Test")
+	assert.ErrorIs(t, err, domain.ErrAmountMustBePositive)
+}
+
+func TestTransferFunds_NegativeAmount(t *testing.T) {
+	accountService := services.NewAccountService(nil, nil)
+	err := accountService.TransferFunds(uuid.NewString(), uuid.NewString(), -50, "Test")
+	assert.ErrorIs(t, err, domain.ErrAmountMustBePositive)
+}
+
+func TestTransferFunds_SameAccount(t *testing.T) {
+	accountService := services.NewAccountService(nil, nil)
+	accountID := uuid.NewString()
+	err := accountService.TransferFunds(accountID, accountID, 50, "Test")
+	assert.ErrorIs(t, err, domain.ErrSameAccountTransfer)
 }
 
 func TestTransferFunds_UpdateFromAccountError(t *testing.T) {
@@ -326,9 +366,10 @@ func TestTransferFunds_UpdateFromAccountError(t *testing.T) {
 	err := accountService.TransferFunds(fromAccountID, toAccountID, 50.0, "Test")
 
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrTransferFailed)
 	assert.Contains(t, err.Error(), updateError.Error())
 	mockAccountRepo.AssertExpectations(t)
-	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything) // No transactions should be saved
+	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything)
 }
 
 func TestTransferFunds_UpdateToAccountError_RevertFromSuccess(t *testing.T) {
@@ -366,7 +407,9 @@ func TestTransferFunds_UpdateToAccountError_RevertFromSuccess(t *testing.T) {
 	err := accountService.TransferFunds(fromAccountID, toAccountID, amount, "Test")
 
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrTransferFailed)
 	assert.Contains(t, err.Error(), updateToError.Error())
+	assert.Contains(t, err.Error(), "(source account revert attempt made)")
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything)
 }
@@ -402,12 +445,12 @@ func TestTransferFunds_UpdateToAccountError_RevertFromError(t *testing.T) {
 	err := accountService.TransferFunds(fromAccountID, toAccountID, amount, "Test")
 
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), updateToError.Error()) // Original error is returned
-	// Log for revertError would ideally be checked here if we had a logger mock
+	assert.ErrorIs(t, err, domain.ErrTransferFailed)
+	assert.Contains(t, err.Error(), updateToError.Error())
+	assert.Contains(t, err.Error(), revertError.Error()) // Check that the revert error is also part of the message
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertNotCalled(t, "Save", mock.Anything)
 }
-
 
 func TestTransferFunds_SaveDebitTransactionError(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
@@ -448,12 +491,13 @@ func TestTransferFunds_SaveDebitTransactionError(t *testing.T) {
 
 	err := accountService.TransferFunds(fromAccountID, toAccountID, amount, "Test")
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrTransferFailed)
 	assert.Contains(t, err.Error(), saveDebitError.Error())
+	assert.Contains(t, err.Error(), "(account revert attempt made)")
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertExpectations(t)
-	mockTransactionRepo.AssertNumberOfCalls(t, "Save", 1) // Only debit save attempted
+	mockTransactionRepo.AssertNumberOfCalls(t, "Save", 1)
 }
-
 
 func TestTransferFunds_SaveCreditTransactionError(t *testing.T) {
 	mockAccountRepo := new(mocks.AccountRepositoryMock)
@@ -493,7 +537,9 @@ func TestTransferFunds_SaveCreditTransactionError(t *testing.T) {
 
 	err := accountService.TransferFunds(fromAccountID, toAccountID, amount, "Test")
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrTransferFailed)
 	assert.Contains(t, err.Error(), saveCreditError.Error())
+	assert.Contains(t, err.Error(), "(account revert attempt made; debit transaction may be orphaned)")
 
 	// We need to be careful with AssertExpectations if Update has multiple different calls
 	// For FromAccount: initial update, then revert
@@ -546,14 +592,33 @@ func TestGetAccountStatement_AccountNotFound(t *testing.T) {
 	accountService := services.NewAccountService(mockAccountRepo, mockTransactionRepo)
 
 	accountID := uuid.NewString()
-	expectedError := errors.New("account not found")
+	// Simulate repository returning domain.ErrAccountNotFound
+	mockAccountRepo.On("FindByID", accountID).Return(domain.Account{}, domain.ErrAccountNotFound)
 
-	mockAccountRepo.On("FindByID", accountID).Return(domain.Account{}, expectedError)
+	_, err := accountService.GetAccountStatement(accountID)
+
+	assert.ErrorIs(t, err, domain.ErrAccountNotFound)
+	mockAccountRepo.AssertExpectations(t)
+	mockTransactionRepo.AssertNotCalled(t, "FindByAccountID", mock.Anything)
+}
+
+func TestGetAccountStatement_OtherRepoError(t *testing.T) {
+	mockAccountRepo := new(mocks.AccountRepositoryMock)
+	mockTransactionRepo := new(mocks.TransactionRepositoryMock)
+	accountService := services.NewAccountService(mockAccountRepo, mockTransactionRepo)
+
+	accountID := uuid.NewString()
+	genericError := errors.New("some generic repository error")
+
+	// Simulate FindByID returning a generic error
+	mockAccountRepo.On("FindByID", accountID).Return(domain.Account{}, genericError)
 
 	_, err := accountService.GetAccountStatement(accountID)
 
 	assert.Error(t, err)
-	assert.Equal(t, expectedError, err) // Service returns this directly
+	assert.NotErrorIs(t, err, domain.ErrAccountNotFound) // Ensure it's not mistaken for AccountNotFound
+	assert.Contains(t, err.Error(), "failed to find account for statement") // Check for wrapping
+	assert.ErrorIs(t, err, genericError) // Check for the underlying generic error
 	mockAccountRepo.AssertExpectations(t)
 	mockTransactionRepo.AssertNotCalled(t, "FindByAccountID", mock.Anything)
 }
