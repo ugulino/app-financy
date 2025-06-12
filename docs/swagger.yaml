@@ -1,0 +1,320 @@
+definitions:
+  domain.Account:
+    properties:
+      balance:
+        example: 1000.5
+        type: number
+      id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      name:
+        example: My Bank Account
+        type: string
+    type: object
+  domain.Transaction:
+    properties:
+      account_id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      amount:
+        example: 100.5
+        type: number
+      description:
+        example: Salary deposit
+        type: string
+      id:
+        example: 550e8400-e29b-41d4-a716-446655440000
+        type: string
+      timestamp:
+        example: "2024-03-20T15:04:05Z"
+        type: string
+      type:
+        allOf:
+        - $ref: '#/definitions/domain.TransactionType'
+        example: credit
+    type: object
+  domain.TransactionType:
+    enum:
+    - debit
+    - credit
+    type: string
+    x-enum-varnames:
+    - Debit
+    - Credit
+  http.CreateAccountRequest:
+    properties:
+      name:
+        example: My Bank Account
+        type: string
+    type: object
+  http.PostTransactionRequest:
+    properties:
+      amount:
+        example: 100.5
+        type: number
+      description:
+        example: Salary deposit
+        type: string
+      type:
+        description: '"debit" or "credit"'
+        example: credit
+        type: string
+    type: object
+  http.TransferFundsRequest:
+    properties:
+      amount:
+        example: 50
+        type: number
+      description:
+        example: Payment for services
+        type: string
+      from_account_id:
+        example: uuid1
+        type: string
+      to_account_id:
+        example: uuid2
+        type: string
+    type: object
+info:
+  contact: {}
+paths:
+  /accounts:
+    post:
+      consumes:
+      - application/json
+      description: Create a new bank account with the specified name
+      parameters:
+      - description: Account creation request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.CreateAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/domain.Account'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Create a new bank account
+      tags:
+      - accounts
+  /accounts/{id}/statement:
+    get:
+      description: Get the statement for a specific account in JSON format
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/domain.Transaction'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get account statement
+      tags:
+      - accounts
+  /accounts/{id}/statement/csv:
+    get:
+      description: Get the statement for a specific account in CSV format
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get account statement in CSV format
+      tags:
+      - accounts
+  /accounts/{id}/transactions:
+    post:
+      consumes:
+      - application/json
+      description: Post a debit or credit transaction to the specified account
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Transaction request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.PostTransactionRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/domain.Transaction'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Post a transaction to an account
+      tags:
+      - accounts
+  /statements/consolidated:
+    get:
+      description: Get the consolidated statement for all accounts in JSON format
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/domain.Transaction'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get consolidated statement
+      tags:
+      - statements
+  /statements/consolidated/csv:
+    get:
+      description: Get the consolidated statement for all accounts in CSV format
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Get consolidated statement in CSV format
+      tags:
+      - statements
+  /transfers:
+    post:
+      consumes:
+      - application/json
+      description: Transfer funds from one account to another
+      parameters:
+      - description: Transfer request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.TransferFundsRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Transfer funds between accounts
+      tags:
+      - transfers
+swagger: "2.0"

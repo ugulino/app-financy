@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context" // Added context
+	"context"                                          // Added context
 	apphttp "financial-control/internal/adapters/http" // Alias the adapter's http package
 	"financial-control/internal/adapters/metrics"
 	"financial-control/internal/adapters/persistence"
@@ -12,8 +12,28 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	_ "financial-control/docs" // This is required for swagger
+
+	httpSwagger "github.com/swaggo/http-swagger"
 )
 
+// @title           Personal Financial Control API
+// @version         1.0
+// @description     A REST API for personal financial control, built with Golang using hexagonal architecture.
+// @termsOfService  http://swagger.io/terms/
+
+// @contact.name   API Support
+// @contact.url    http://www.swagger.io/support
+// @contact.email  support@swagger.io
+
+// @license.name  Apache 2.0
+// @license.url   http://www.apache.org/licenses/LICENSE-2.0.html
+
+// @host      localhost:8080
+// @BasePath  /
+
+// @securityDefinitions.basic  BasicAuth
 func main() {
 	// Initialize metrics
 	metrics.InitMetrics()
@@ -27,6 +47,9 @@ func main() {
 
 	// Setup HTTP router and handlers from our http adapter package
 	appRouter := apphttp.NewRouter(accountService) // Use the aliased package
+
+	// Add Swagger UI handler
+	appRouter.PathPrefix("/swagger/").Handler(httpSwagger.WrapHandler)
 
 	// Server configuration
 	serverAddr := ":8080"
@@ -47,6 +70,7 @@ func main() {
 		}
 	}()
 	log.Printf("Server started successfully on %s", serverAddr) // Removed newline
+	log.Printf("Swagger UI available at http://localhost%s/swagger/index.html", serverAddr)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
