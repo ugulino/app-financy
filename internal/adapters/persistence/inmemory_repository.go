@@ -2,14 +2,16 @@ package persistence
 
 import (
 	"errors"
-	"financial-control/internal/core/domain"
+	"financial-control/internal/core/domain" // Already imported, ensure it's used for domain errors
 	"sync"
 )
 
-var ErrAccountNotFound = errors.New("account not found")
-// It's good practice to also have an error for when an account already exists if Save is strictly for creation
+// ErrAccountAlreadyExists is specific to this repository's Save logic.
 var ErrAccountAlreadyExists = errors.New("account already exists")
-var ErrTransactionNotFound = errors.New("transaction not found") // Though not explicitly used by current methods, good for completeness
+
+// ErrTransactionNotFound is defined but not explicitly used by current methods, good for completeness.
+// Consider moving to domain errors if it becomes generally applicable.
+var ErrTransactionNotFound = errors.New("transaction not found")
 
 // InMemoryAccountRepository implements ports.AccountRepository
 type InMemoryAccountRepository struct {
@@ -41,7 +43,7 @@ func (r *InMemoryAccountRepository) FindByID(id string) (domain.Account, error) 
 
 	account, exists := r.accounts[id]
 	if !exists {
-		return domain.Account{}, ErrAccountNotFound
+		return domain.Account{}, domain.ErrAccountNotFound
 	}
 	return account, nil
 }
@@ -51,7 +53,7 @@ func (r *InMemoryAccountRepository) Update(account domain.Account) error {
 	defer r.mu.Unlock()
 
 	if _, exists := r.accounts[account.ID]; !exists {
-		return ErrAccountNotFound
+		return domain.ErrAccountNotFound
 	}
 	r.accounts[account.ID] = account
 	return nil
@@ -93,10 +95,10 @@ func (r *InMemoryTransactionRepository) Save(transaction domain.Transaction) err
 	// Ensure the account exists before saving a transaction for it
 	// This is a data integrity check, though the service layer should ideally prevent this.
 	if _, err := r.accountRepo.FindByID(transaction.AccountID); err != nil {
-		if err == ErrAccountNotFound {
-			return ErrAccountNotFound
+		if errors.Is(err, domain.ErrAccountNotFound) { // Use errors.Is for checking wrapped errors if applicable, or direct comparison for sentinel errors.
+			return domain.ErrAccountNotFound
 		}
-		return err // Propagate other errors
+		return err // Propagate other errors, could be wrapped further up if needed
 	}
 
 	r.transactions[transaction.AccountID] = append(r.transactions[transaction.AccountID], transaction)
@@ -110,14 +112,14 @@ func (r *InMemoryTransactionRepository) FindByAccountID(accountID string) ([]dom
 
 	// It's important to check if the account itself exists, not just if there are transactions.
 	if _, err := r.accountRepo.FindByID(accountID); err != nil {
-		if err == ErrAccountNotFound {
+		if errors.Is(err, domain.ErrAccountNotFound) { // Use errors.Is for checking wrapped errors if applicable, or direct comparison.
 			// If the account doesn't exist, we should probably return an error,
 			// or at least be consistent with the service layer's expectations.
 			// Given that AccountService.GetAccountStatement checks for account existence,
-			// if this is called directly, it should probably return ErrAccountNotFound.
-			return nil, ErrAccountNotFound
+			// if this is called directly, it should probably return domain.ErrAccountNotFound.
+			return nil, domain.ErrAccountNotFound
 		}
-		return nil, err
+		return nil, err // Propagate other errors
 	}
 
 	txs, exists := r.transactions[accountID]
